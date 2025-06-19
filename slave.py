@@ -3,7 +3,8 @@ import base64
 import string
 from itertools import product
 import time
-from typing import Union
+
+import threading
 
 from fastapi import FastAPI
 from pydantic import BaseModel
@@ -63,5 +64,14 @@ async def create_item(target: Target):
 
     url = target.url
     name = target.name
-    brute_force(name, url)
-    return target
+
+    thread = threading.Thread(target=brute_force, args=(name, url))
+    thread.start()
+
+    #brute_force(name, url)
+
+    return {"status": "ataque iniciado", "url": target.url, "user": target.name}
+""" 
+    thread = threading.Thread(target=brute_force, args=(target.name, target.url))
+    thread.start()
+    return {"status": "ataque_iniciado", "url": target.url, "user": target.name} """
