@@ -3,6 +3,10 @@ import base64
 import string
 from itertools import product
 import time
+from typing import Union
+
+from fastapi import FastAPI
+from pydantic import BaseModel
 
 # Configurações
 URL = "http://localhost:8080/"  # URL do servidor protegido
@@ -36,5 +40,18 @@ def brute_force():
     print("[FAILED] Nenhuma senha encontrada.")
     return None
 
+
 if __name__ == "__main__":
     brute_force()
+class Target(BaseModel):
+    url: str
+    name: str
+
+
+app = FastAPI()
+
+
+@app.post("/target/")
+async def create_item(target: Target):
+    print("received url for atacking :", target)
+    return target
