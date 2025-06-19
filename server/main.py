@@ -97,6 +97,7 @@ def authenticate(
     # Credential check
     is_valid_user = secrets.compare_digest(credentials.username, "root")
     is_valid_pass = secrets.compare_digest(credentials.password, PASSWORD)
+    print("current password: ", PASSWORD)
 
     if not (is_valid_user and is_valid_pass):
         time.sleep(random.uniform(MIN_VALIDATE, MAX_VALIDATE) / 1000)
