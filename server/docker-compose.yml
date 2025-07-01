@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  servidor-alvo:
+    build: .
+    container_name: servidor-alvo
+    ports:
+      - "8000:8000"
+    networks:
+      - rede_brute
+
+networks:
+  rede_brute:
+    external: true

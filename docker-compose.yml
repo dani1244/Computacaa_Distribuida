@@ -1,0 +1,42 @@
+version: "3.9"
+
+services:
+  node1:
+    build: .
+    container_name: node1
+    ports:
+      - "8001:8001"
+    environment:
+      - PORT=8001
+    networks:
+      cluster_net:
+        ipv4_address: 172.28.0.2
+
+  node2:
+    build: .
+    container_name: node2
+    ports:
+      - "8002:8002"
+    environment:
+      - PORT=8002
+    networks:
+      cluster_net:
+        ipv4_address: 172.28.0.3
+
+  node3:
+    build: .
+    container_name: node3
+    ports:
+      - "8003:8003"
+    environment:
+      - PORT=8003
+    networks:
+      cluster_net:
+        ipv4_address: 172.28.0.4
+
+networks:
+  cluster_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

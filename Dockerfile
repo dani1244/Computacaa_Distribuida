@@ -1,7 +1,11 @@
-FROM python:3.8-slim-buster
+FROM python:3.11-slim
 
-WORKDIR /
+WORKDIR /app
+RUN apt-get update && apt-get install -y curl
+RUN apt-get update && apt-get install -y iputils-ping
 
-COPY slave.py slave.py 
+COPY requirements.txt requirements.txt
+RUN pip install -r requirements.txt
+COPY . .
 
-CMD [ "python3", "-u", "slave.py"]
+CMD ["python", "slave.py"]
