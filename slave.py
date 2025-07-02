@@ -1,4 +1,3 @@
-
 import threading
 import time
 import sys
@@ -8,17 +7,29 @@ from queue import Queue
 import itertools
 from requests.auth import HTTPBasicAuth
 import os
+import socket
 
 #Configurações 
 PORT = int(os.getenv("PORT", 8001)) 
-SELF_ADDRESS = f"node{PORT - 8000}:{PORT}"
+LOCAL_IP = socket.gethostbyname(socket.gethostname())
+SELF_ADDRESS = f"{LOCAL_IP}:{PORT}"
 SHUTDOWN_FLAG = threading.Event()
 
 
 PEERS = set()
-STATS = {}
+STATS = {
+    SELF_ADDRESS: {
+        "attempts": 0,
+        "successes": 0
+    }
+}
+
+TARGETS :list = []
 COMMAND_QUEUE = Queue()
 BF_QUEUE = Queue()
+
+FAIL_COUNTS = {}
+MAX_FAILS = 3  # Número de falhas consecutivas antes de remover o peer
 
 #Thread 1: Flask 
 
@@ -39,18 +50,22 @@ def shutdown():
 
 @app.route("/stats", methods=["GET"])
 def stats():
-    return jsonify({
-        "self": SELF_ADDRESS,
-        "peers": list(PEERS),
-        "shutdown": SHUTDOWN_FLAG.is_set(),
-        "bf_queue_size": BF_QUEUE.qsize(),
-        "cmd_queue_size": COMMAND_QUEUE.qsize()
-    }), 200
-
-@app.route("/network", methods=["GET"])
-def network():
-    return jsonify({"self": SELF_ADDRESS, "peers": list(PEERS)}), 200
-
+    response = {
+        "all":{
+            "attempts": sum(stat["attempts"] for stat in STATS.values()),
+            "successes": sum(stat["successes"] for stat in STATS.values())
+        },
+        "nodes":[
+            {
+                "address": address,
+                "attempts": stat["attempts"]
+            } for address, stat in STATS.items()
+        ],
+        "targets": [
+            target for target in TARGETS
+        ]
+    }
+    return jsonify(response), 200
 
 
 
@@ -60,6 +75,24 @@ def join():
     new_peer = data.get("address")
     if not new_peer:
         return jsonify({"error": "missing address"}), 400
+
+    # Força o uso de IP:porta se vier nome de container
+    host, sep, port = new_peer.partition(':')
+    try:
+        # Se não for IP, tenta resolver para IP
+        socket.inet_aton(host)
+        ip = host
+    except OSError:
+        # Não é IP, tenta resolver nome
+        try:
+            ip = socket.gethostbyname(host)
+        except Exception:
+            ip = host  # fallback, mantém como está se não resolver
+    new_peer = f"{ip}:{port}"
+
+    # Garante que o peer aparece em STATS
+    if new_peer not in STATS:
+        STATS[new_peer] = {"attempts": 0, "successes": 0}
 
     reply_expected = request.headers.get("X-From-Node") != "1"
     if reply_expected:
@@ -73,8 +106,9 @@ def join():
         try:
             response = reply_queue.get(timeout=5)
             return jsonify({"peers": response}), 200
-        except:
-            return jsonify({"error": "timeout"}), 500
+        except Exception as e:
+            print(f"[JOIN] Erro ao obter resposta: {e}")
+            return jsonify({"error": f"{e}"}), 500
     else:
         node_cmd = {
             "type": "join",
@@ -95,6 +129,12 @@ def target():
         "username": data["username"],
         "propagated": True
     }
+    TARGETS.append({
+        "url": data["url"],
+        "username": data["username"],
+        "time": 0,
+        "attempts": 0
+    })
     COMMAND_QUEUE.put(node_cmd)
     return jsonify({"status": "ataque distribuído"}), 200
 
@@ -117,6 +157,20 @@ def start_attack():
     }
     COMMAND_QUEUE.put(node_cmd)
     return jsonify({"status": "attack started"}), 200
+
+
+@app.route("/keep", methods=["GET", "POST"])
+def keep_alive():
+    data = request.get_json()
+    owner_address = data.get("address")
+    if not owner_address:
+        return jsonify({"error": "missing address"}), 400
+
+    # Corrigido para evitar KeyError
+    default_status = {"attempts": 0, "successes": 0}
+    return jsonify({"status": STATS.get(SELF_ADDRESS, default_status)}), 200
+
+
 
 def flask_thread():
     app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
@@ -244,6 +298,7 @@ def brute_force_thread():
 
                         if response.status_code == 200:
                             print(f"[BRUTE-FORCE] SENHA ENCONTRADA: {password}")
+                            STATS[SELF_ADDRESS]["successes"] += 1
                             SHUTDOWN_FLAG.set()
 
                             # Escreve em ficheiro 
@@ -268,7 +323,10 @@ def brute_force_thread():
                                 time.sleep(5)
                                 ban_counter = 0
 
+                            STATS[SELF_ADDRESS]["attempts"] += 1
+
                         else:
+                            STATS[SELF_ADDRESS]["attempts"] += 1
                             print(f"[BRUTE-FORCE] Status inesperado: {response.status_code} para {password}")
 
                     except Exception as e:
@@ -277,6 +335,51 @@ def brute_force_thread():
 
             print("[BRUTE-FORCE] Nenhuma senha encontrada")
         time.sleep(1)
+
+
+def keep_alive(self):
+    """Enviar uma mensagem periodica aos nodes para verificar se ainda estão conectados"""
+
+    while True: 
+        peers_snapshot = list(PEERS)
+        for known_peer in peers_snapshot:
+            failed = False
+            for attempt in range(3):
+                try:
+                    response = requests.get(
+                        f"http://{known_peer}/keep",
+                        json={"address": SELF_ADDRESS},
+                        headers={"X-From-Node": "1"},
+                        timeout=2
+                    )
+                    if response.status_code == 200:
+                        data = response.json()
+                        peer_status = STATS[known_peer]
+                        if peer_status:
+                            peer_status["attempts"] += data["status"].get("attempts", 0)
+                            peer_status["successes"] += data["status"].get("successes", 0)
+                        # Reset contador de falhas se sucesso
+                        FAIL_COUNTS[known_peer] = 0
+                        print(f"[NODE] Status atualizado para {known_peer}: {STATS[known_peer]}")
+                    else:
+                        print(f"[NODE] Erro ao manter conexão com {known_peer}: {response.status_code}")
+                        failed = True
+                    break
+                except Exception as e:
+                    print(f"[NODE] Tentativa {attempt+1} falhou: {known_peer} → {known_peer}: {e}")
+                    failed = True
+                    time.sleep(1)
+            if failed:
+                FAIL_COUNTS[known_peer] = FAIL_COUNTS.get(known_peer, 0) + 1
+                if FAIL_COUNTS[known_peer] >= MAX_FAILS:
+                    print(f"[NODE] Peer {known_peer} removido após {MAX_FAILS} falhas consecutivas.")
+                    PEERS.discard(known_peer)
+                    STATS.pop(known_peer, None)
+                    FAIL_COUNTS.pop(known_peer, None)
+        time.sleep(3)
+        # # check if peer is still alive
+        
+        
 
 
 
@@ -289,14 +392,17 @@ if __name__ == "__main__":
     t_flask = threading.Thread(target=flask_thread)
     t_node = threading.Thread(target=node_thread)
     t_brute = threading.Thread(target=brute_force_thread)
+    t_keep_alive = threading.Thread(target=keep_alive, args=(SELF_ADDRESS,))
 
     t_flask.start()
     t_node.start()
     t_brute.start()
+    t_keep_alive.start()
 
     t_flask.join()
     t_node.join()
     t_brute.join()
+    t_keep_alive.join()
 
 
 
